@@ -1,0 +1,138 @@
+name: PR Review Fix 01 - ComfyUI Checkpoint Override Fix
+
+on:
+  push:
+    branches:
+      - fix/custom-workflow-review
+
+run-name: PR Review Fix 01 - ComfyUI Checkpoint Override Fix
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-review-fix-01-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout with original parent commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prove regression fails with original implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          files=(
+            app/src/main/kotlin/com/pockettavern/app/data/remote/imagegen/ComfyUiBackend.kt
+            app/src/main/kotlin/com/pockettavern/app/domain/model/ForgeModels.kt
+            app/src/main/kotlin/com/pockettavern/app/domain/model/CharacterImageWorkflowModels.kt
+          )
+          mkdir -p "$RUNNER_TEMP/fixed-source"
+          restore_fixed_source() {
+            for f in "${files[@]}"; do
+              cp "$RUNNER_TEMP/fixed-source/$(basename "$f")" "$f"
+            done
+          }
+          trap restore_fixed_source EXIT
+          for f in "${files[@]}"; do
+            cp "$f" "$RUNNER_TEMP/fixed-source/$(basename "$f")"
+            git show "HEAD^:$f" > "$f"
+          done
+          echo "Running the NEW regression test against the ORIGINAL implementation."
+          set +e
+          ./gradlew :app:testDebugUnitTest --tests "com.pockettavern.app.data.remote.imagegen.ComfyUiWorkflowMappingTest.globalCustomWorkflowIgnoresStaleSdWebUiCheckpoint" --stacktrace > "$RUNNER_TEMP/pre-fix-test.log" 2>&1
+          result=$?
+          set -e
+          if [[ "$result" -eq 0 ]]; then
+            echo "::error::New regression test passed before the fix; it did not demonstrate the bug."
+            exit 1
+          fi
+          echo "--- Gradle test-run diagnostics (failure or expected red) ---"
+          grep -Ein "Could not|Plugin \\[|error:|FAILURE:|BUILD FAILED|FAILED|Gradle|429|403|not found|testDebugUnitTest" "$RUNNER_TEMP/pre-fix-test.log" | tail -n 35 || true
+          echo "--- First 35 and final 35 lines of Gradle test output ---"
+          head -n 35 "$RUNNER_TEMP/pre-fix-test.log"
+          tail -n 35 "$RUNNER_TEMP/pre-fix-test.log"
+          echo "--- Pre-fix targeted JUnit report ---"
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = glob.glob("app/build/test-results/testDebugUnitTest/**/*.xml", recursive=True)
+          print("JUnit report paths:", files)
+          testcases, failures = [], []
+          for path in files:
+              root = ET.parse(path).getroot()
+              for case in root.findall(".//testcase"):
+                  testcases.append((case.get("name"), case.get("classname")))
+                  for failure in list(case.findall("failure")) + list(case.findall("error")):
+                      failures.append((case.get("name"), failure.get("message", ""), failure.text or ""))
+          print("Test cases:", testcases)
+          print("Failure count:", len(failures))
+          for name, message, trace in failures:
+              print("JUnit failure:", name, message)
+              print("JUnit failure trace:", trace[:1400])
+          expected_name = "globalCustomWorkflowIgnoresStaleSdWebUiCheckpoint"
+          # JUnit ComparisonFailure brackets differing fragments, e.g. [stale-webui-checkpoint].safetensors.
+          expected_model = "stale-webui-checkpoint"
+          if len(testcases) != 1 or len(failures) != 1 or expected_name not in (failures[0][0] or ""):
+              sys.exit("Did not observe exactly one failure from the requested regression test.")
+          if expected_model not in (failures[0][1] + failures[0][2]):
+              sys.exit("Failure is not the stale SD WebUI checkpoint override.")
+          print("EXPECTED RED: original implementation overwrote the imported checkpoint.")
+          PY
+
+      - name: Verify regression test passes after fix
+        run: |
+          ./gradlew :app:testDebugUnitTest --tests "com.pockettavern.app.data.remote.imagegen.ComfyUiWorkflowMappingTest.globalCustomWorkflowIgnoresStaleSdWebUiCheckpoint" --stacktrace
+
+      - name: Compile Kotlin
+        run: |
+          ./gradlew :app:compileDebugKotlin -x ':app:configureCMakeRelease[arm64-v8a]' --stacktrace
+
+      - name: Run all offline unit tests
+        id: tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --rerun-tasks --stacktrace
+
+      - name: Publish actual JUnit test counts
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          paths = glob.glob('app/build/test-results/testDebugUnitTest/**/*.xml', recursive=True)
+          totals = dict(tests=0, failures=0, errors=0, skipped=0)
+          for path in paths:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.attrib.get(key, 0))
+          passed = totals['tests'] - totals['failures'] - totals['errors'] - totals['skipped']
+          print("JUnit results:", totals, "passed:", passed)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(f"## PR Review Fix 01 – Unit Tests\n\n**{totals['tests']} tests:** {passed} passed, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped\n\nOffline tests; no live ComfyUI server was tested.\n")
+          if not paths:
+              raise SystemExit("No JUnit XML results found")
+          PY
+
+      - name: Build debug APK
+        run: |
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketTavern-PR-Review-Fix-01-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

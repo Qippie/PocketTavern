@@ -159,9 +159,8 @@ class ComfyUiBackend private constructor(
                     steps = params.steps,
                     cfgScale = params.cfgScale,
                     sampler = config.sampler,
-                    seed = seed,
-                    // Own character graphs may intentionally use distinct checkpoints.
-                    modelName = if (params.preserveCustomWorkflowModel) "" else config.sdModel
+                    // Imported ComfyUI workflows own their checkpoint; sdModel belongs to SD WebUI.
+                    seed = seed
                 )
             } else {
                 buildDefaultWorkflow(
@@ -295,8 +294,7 @@ class ComfyUiBackend private constructor(
         steps: Int,
         cfgScale: Float,
         sampler: String,
-        seed: Long,
-        modelName: String
+        seed: Long
     ): String {
         val root = json.parseToJsonElement(workflowJson).jsonObject
         val nodes = root.toMutableMap()
@@ -329,7 +327,6 @@ class ComfyUiBackend private constructor(
         val positiveId = inputs["positive"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
         val negativeId = inputs["negative"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
         val latentId = inputs["latent_image"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
-        val modelId = inputs["model"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
 
         inputs["seed"] = JsonPrimitive(seed)
         inputs["steps"] = JsonPrimitive(steps)
@@ -359,14 +356,6 @@ class ComfyUiBackend private constructor(
                 if (lInputs.containsKey("width")) lInputs["width"] = JsonPrimitive(width)
                 if (lInputs.containsKey("height")) lInputs["height"] = JsonPrimitive(height)
                 replaceNodeInputs(latentId, lInputs)
-            }
-        }
-
-        if (modelName.isNotBlank() && modelId != null) {
-            val mInputs = nodeObject(modelId)?.get("inputs")?.jsonObject?.toMutableMap()
-            if (mInputs != null && mInputs.containsKey("ckpt_name")) {
-                mInputs["ckpt_name"] = JsonPrimitive(modelName)
-                replaceNodeInputs(modelId, mInputs)
             }
         }
 

@@ -1,5 +1,6 @@
 package com.pockettavern.app.data.remote.imagegen
 
+import com.pockettavern.app.domain.model.CustomImageWorkflowDefinition
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
 import com.pockettavern.app.domain.model.ImageGenBackendType
@@ -54,8 +55,32 @@ class ComfyUiWorkflowMappingTest {
         assertEquals("new negative", nodeInput("7", "text"))
         assertEquals("896", nodeInput("5", "width"))
         assertEquals("1152", nodeInput("5", "height"))
-        assertEquals("offline-model", nodeInput("4", "ckpt_name"))
+        assertEquals("original.safetensors", nodeInput("4", "ckpt_name"))
         assertEquals("SaveImage", nodes.getValue("9").jsonObject.getValue("class_type").jsonPrimitive.content)
+    }
+
+
+    @Test fun globalCustomWorkflowIgnoresStaleSdWebUiCheckpoint() = runBlocking {
+        // The SD WebUI setting is not an explicit ComfyUI checkpoint selection.
+        val config = integrationConfig(ImageGenBackendType.COMFYUI).copy(
+            activeBackend = ImageGenBackendType.COMFYUI.name,
+            sdModel = "stale-webui-checkpoint.safetensors",
+            customWorkflows = mapOf(
+                ImageGenBackendType.COMFYUI.name to
+                    CustomImageWorkflowDefinition("imported-comfyui.json", graph)
+            )
+        )
+        val fake = FakeImageHttp(::simulatedImageSuccess)
+        val states = simulatedBackend(ImageGenBackendType.COMFYUI, fake.client, config)
+            .generate(ForgeGenerationParams(prompt = "portrait", seed = 123)).toList()
+
+        assertTrue("Unexpected ComfyUI result: $states", states.last() is GenerationState.Complete)
+        val sent = Json.parseToJsonElement(fake.requests.first().jsonBodyText()).jsonObject
+            .getValue("prompt").jsonObject
+        val checkpoint = sent.getValue("4").jsonObject.getValue("inputs").jsonObject
+            .getValue("ckpt_name").jsonPrimitive.content
+        assertEquals("original.safetensors", checkpoint)
+        assertFalse(sent.toString().contains("stale-webui-checkpoint.safetensors"))
     }
 
     @Test fun invalidSamplerGraphFailsBeforeAnyHttpRequest() = runBlocking {

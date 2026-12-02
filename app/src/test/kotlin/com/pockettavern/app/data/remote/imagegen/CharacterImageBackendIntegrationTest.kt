@@ -102,7 +102,6 @@ class CharacterComfyUiCheckpointPreservationTest {
         )
         val params = CharacterImageWorkflowResolver.resolve(config,
             ForgeGenerationParams(prompt = "portrait", seed = 3), prefs)
-        assertTrue(params.preserveCustomWorkflowModel)
         val fake = FakeImageHttp(::simulatedImageSuccess)
         val states = simulatedBackend(backend, fake.client, config).generate(params).toList()
         assertTrue("Unexpected ComfyUI result: $states", states.last() is GenerationState.Complete)

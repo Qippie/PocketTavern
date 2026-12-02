@@ -40,16 +40,14 @@ object CharacterImageWorkflowResolver {
         return when (mode) {
             "GLOBAL" -> request
             "STANDARD" -> request.copy(
-                workflowModeOverride = "STANDARD", customWorkflowOverride = null,
-                preserveCustomWorkflowModel = false
+                workflowModeOverride = "STANDARD", customWorkflowOverride = null
             )
             "CUSTOM" -> {
                 val ownTemplate = character?.templateFor(config.activeBackendType)
                     ?.template?.takeIf { it.isNotBlank() }
                 request.copy(
                     workflowModeOverride = "CUSTOM",
-                    customWorkflowOverride = ownTemplate,
-                    preserveCustomWorkflowModel = ownTemplate != null
+                    customWorkflowOverride = ownTemplate
                 )
             }
             else -> throw IllegalArgumentException("Unknown character image workflow mode: $mode")
