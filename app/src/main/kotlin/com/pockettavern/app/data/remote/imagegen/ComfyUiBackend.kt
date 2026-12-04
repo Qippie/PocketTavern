@@ -9,6 +9,8 @@ import com.pockettavern.app.domain.model.ImageGenBackendType
 import com.pockettavern.app.domain.model.ImageGenCapabilities
 import com.pockettavern.app.domain.model.Result
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import com.pockettavern.app.domain.model.ComfyUiModelSelection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -113,45 +115,78 @@ class ComfyUiBackend private constructor(
         }
     }
 
-    override suspend fun getModels(): Result<List<String>> {
+    override suspend fun getModels(): Result<List<String>> = try {
+        getModelsAt(getBaseUrl())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.Error(e)
+    }
+
+    /** Query the exact server captured by the caller, not a mutable active backend. */
+    internal suspend fun getModelsAt(serverUrl: String): Result<List<String>> {
         return try {
-            val baseUrl = getBaseUrl()
+            val baseUrl = serverUrl.trimEnd('/')
+            require(baseUrl.isNotBlank()) { "No ComfyUI URL configured" }
             val request = Request.Builder().url("$baseUrl/object_info/CheckpointLoaderSimple").get().build()
             val body = withContext(Dispatchers.IO) {
-                httpClient.newCall(request).execute().use { it.body?.string() }
-            } ?: return Result.Success(emptyList())
-
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IllegalStateException("ComfyUI model list HTTP ${response.code}")
+                    response.body?.string() ?: throw IllegalStateException("Empty ComfyUI model list response")
+                }
+            }
             val root = json.parseToJsonElement(body).jsonObject
             val modelNames = root["CheckpointLoaderSimple"]?.jsonObject
-                ?.get("input")?.jsonObject
-                ?.get("required")?.jsonObject
-                ?.get("ckpt_name")?.jsonArray
-                ?.firstOrNull()?.jsonArray
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                ?: emptyList()
-            Result.Success(modelNames)
+                ?.get("input")?.jsonObject?.get("required")?.jsonObject
+                ?.get("ckpt_name")?.jsonArray?.firstOrNull()?.jsonArray
+                ?.map { entry ->
+                    val name = entry as? JsonPrimitive
+                    require(name != null && name.isString && name.content.isNotBlank()) {
+                        "Invalid ComfyUI checkpoint list entry"
+                    }
+                    name.content
+                } ?: throw IllegalStateException("Invalid ComfyUI checkpoint list response")
+            Result.Success(modelNames.distinct())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Result.Success(emptyList())
+            Result.Error(e)
         }
     }
 
-    override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = flow {
+    override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = generateInternal(params, null)
+
+    internal fun generateWithConfig(params: ForgeGenerationParams, config: ImageGenConfig): Flow<GenerationState> =
+        generateInternal(params, config)
+
+    private fun generateInternal(params: ForgeGenerationParams, snapshot: ImageGenConfig?): Flow<GenerationState> = flow {
         emit(GenerationState.Starting)
         try {
-            val baseUrl = getBaseUrl()
+            val config = snapshot ?: configProvider()
+            val baseUrl = config.comfyuiUrl.trimEnd('/')
             if (baseUrl.isBlank()) {
                 emit(GenerationState.Error("No ComfyUI URL configured"))
                 return@flow
             }
-
-            val config = configProvider()
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
 
             val customWorkflow = CustomImageTemplate.checkedSelected(config, params, type)
 
             val workflow = if (customWorkflow != null) {
+                val selection = params.comfyUiModelSelectionOverride ?: ComfyUiModelSelection()
+                val checkpoint = selection.explicitCheckpoint()
+                val graph = if (checkpoint == null) customWorkflow else {
+                    val updated = ComfyUiCheckpointOverride.apply(json.parseToJsonElement(customWorkflow).jsonObject, checkpoint)
+                    when (val models = getModelsAt(baseUrl)) {
+                        is Result.Success -> require(checkpoint in models.data) {
+                            "Selected ComfyUI checkpoint is unavailable: $checkpoint"
+                        }
+                        is Result.Error -> throw IllegalStateException("Could not verify selected ComfyUI checkpoint: ${models.exception.message}")
+                    }
+                    updated.toString()
+                }
                 applyPocketTavernInputsToCustomWorkflow(
-                    workflowJson = customWorkflow,
+                    workflowJson = graph,
                     prompt = params.prompt,
                     negativePrompt = params.negativePrompt,
                     width = params.width,
@@ -252,6 +287,8 @@ class ComfyUiBackend private constructor(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(GenerationState.Error(e.message ?: "Generation failed"))
         }

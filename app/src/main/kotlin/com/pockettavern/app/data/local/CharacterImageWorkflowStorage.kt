@@ -5,6 +5,7 @@ import com.pockettavern.app.domain.model.CharacterImageWorkflowFile
 import com.pockettavern.app.domain.model.CharacterImageWorkflowSettings
 import com.pockettavern.app.domain.model.CustomImageWorkflowDefinition
 import com.pockettavern.app.domain.model.ImageGenBackendType
+import com.pockettavern.app.domain.model.ComfyUiModelSelection
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -28,6 +29,13 @@ class CharacterImageWorkflowStorage @Inject constructor(
     @Synchronized
     fun get(characterFile: String): CharacterImageWorkflowSettings =
         readAll().characters[characterFile] ?: CharacterImageWorkflowSettings()
+
+    @Synchronized
+    fun setComfyUiModelSelection(characterFile: String, selection: ComfyUiModelSelection?) {
+        require(characterFile.isNotBlank()) { "Character identity is required" }
+        selection?.explicitCheckpoint()
+        edit(characterFile) { it.copy(comfyUiModelSelection = selection) }
+    }
 
     @Synchronized
     fun setMode(characterFile: String, backend: ImageGenBackendType, mode: String) {
@@ -128,7 +136,7 @@ class CharacterImageWorkflowStorage @Inject constructor(
         val updated = transform(previous[characterFile] ?: CharacterImageWorkflowSettings())
         val characters = previous.toMutableMap()
         if (updated.workflowModes.isEmpty() && updated.customWorkflows.isEmpty() &&
-            updated.legacyMigrationChecked.isEmpty()
+            updated.legacyMigrationChecked.isEmpty() && updated.comfyUiModelSelection == null
         ) {
             characters.remove(characterFile)
         } else {

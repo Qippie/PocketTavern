@@ -3,6 +3,7 @@ package com.pockettavern.app.data.repository
 import com.pockettavern.app.data.local.SettingsDataStore
 import com.pockettavern.app.data.local.CharacterImageWorkflowStorage
 import com.pockettavern.app.data.remote.imagegen.ImageGenBackend
+import com.pockettavern.app.data.remote.imagegen.ComfyUiBackend
 import com.pockettavern.app.data.remote.imagegen.CustomImageTemplate
 import com.pockettavern.app.domain.model.*
 import com.pockettavern.app.util.DebugLogger
@@ -48,6 +49,12 @@ class ImageGenRepository @Inject constructor(
         val backend = getActiveBackend()
             ?: return Result.Error(Exception("No backend configured"))
         return backend.getSchedulers()
+    }
+
+    suspend fun getComfyUiModels(serverUrl: String): Result<List<String>> {
+        val backend = backends[ImageGenBackendType.COMFYUI] as? ComfyUiBackend
+            ?: return Result.Error(IllegalStateException("ComfyUI backend unavailable"))
+        return backend.getModelsAt(serverUrl)
     }
 
     suspend fun getModels(): Result<List<String>> {
@@ -114,7 +121,10 @@ class ImageGenRepository @Inject constructor(
         }
 
         DebugLogger.log("ImageGen: dispatching to ${backend.type}")
-        backend.generate(effectiveParams).collect { state ->
+        // ComfyUI must use the same settings snapshot as the character resolver and preflight.
+        val generation = if (backend is ComfyUiBackend) backend.generateWithConfig(effectiveParams, config)
+            else backend.generate(effectiveParams)
+        generation.collect { state ->
             when (state) {
                 is GenerationState.Complete -> DebugLogger.log("ImageGen: SUCCESS backend=${backend.type} mode=$mode")
                 is GenerationState.Error -> DebugLogger.log("ImageGen: FAILED backend=${backend.type} mode=$mode (details shown in UI)")

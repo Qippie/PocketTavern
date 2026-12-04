@@ -37,6 +37,11 @@ import com.pockettavern.app.data.local.SettingsDataStore
 import com.pockettavern.app.data.local.CharacterImageWorkflowStorage
 import com.pockettavern.app.data.remote.imagegen.WorkflowImportValidator
 import com.pockettavern.app.domain.model.ImageGenBackendType
+import com.pockettavern.app.domain.model.ComfyUiModelPolicy
+import com.pockettavern.app.domain.model.ComfyUiModelSelection
+import com.pockettavern.app.domain.model.CharacterImageWorkflowResolver
+import com.pockettavern.app.data.remote.imagegen.CustomImageTemplate
+import kotlinx.coroutines.CancellationException
 import com.pockettavern.app.domain.model.ImageGenCapabilities
 import com.pockettavern.app.domain.prompt.PromptBuilder
 import com.pockettavern.app.domain.usecase.SummarizeHistoryUseCase
@@ -200,6 +205,22 @@ class ChatViewModel @Inject constructor(
 
     private var generationJob: Job? = null
 
+    private data class ComfyModelDialogContext(
+        val token: String,
+        val characterFile: String,
+        val serverUrl: String,
+        val workflow: String?,
+        val availableModels: List<String>,
+        val selection: ComfyUiModelSelection
+    )
+    private var pendingComfyModelDialog: ComfyModelDialogContext? = null
+    private var comfyModelDialogRevision = 0L
+
+    private fun invalidateComfyModelDialog() {
+        comfyModelDialogRevision++
+        pendingComfyModelDialog = null
+    }
+
     // Auto-continue state
     private var autoContinueEnabled = false
     private var autoContinueMinLength = 200
@@ -277,6 +298,12 @@ class ChatViewModel @Inject constructor(
         // Wire model set callback so PT.setCurrentModel() works
         extensionManager.jsHost.setCurrentModelCallback = { modelName, callbackId ->
             viewModelScope.launch { doExtensionSetModel(modelName, callbackId) }
+        }
+        extensionManager.jsHost.getImageModelSelectionCallback = { callbackId ->
+            viewModelScope.launch { doGetImageModelSelection(callbackId) }
+        }
+        extensionManager.jsHost.saveImageModelSelectionCallback = { token, policy, model, callbackId ->
+            viewModelScope.launch { doSaveImageModelSelection(token, policy, model, callbackId) }
         }
         // Always publish capabilities of the currently selected backend to JS.
         // Collect config changes: users may switch backend while a chat is open.
@@ -548,6 +575,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun loadChats(character: Character, avatarUrl: String) {
+        invalidateComfyModelDialog()
         currentAvatarUrl = avatarUrl
         when (val chatsResult = localRepository.getCharacterChats(character.name)) {
             is Result.Success -> {
@@ -1711,6 +1739,7 @@ No preamble, no explanation. Just the numbered list."""
     }
 
     fun cancelEditDialog() {
+        invalidateComfyModelDialog()
         extensionManager.jsHost.cancelEditDialog()
     }
 
@@ -2084,16 +2113,101 @@ No preamble, no explanation. Just the numbered list."""
 
     // ── Model get/set (JS extension) ─────────────────────────────────────
 
+    private suspend fun doGetImageModelSelection(callbackId: String) {
+        invalidateComfyModelDialog()
+        val revision = comfyModelDialogRevision
+        val host = extensionManager.jsHost
+        try {
+            val config = settingsDataStore.getImageGenConfig()
+            require(revision == comfyModelDialogRevision) { "Image settings changed. Reopen Art Style." }
+            if (config.activeBackendType != ImageGenBackendType.COMFYUI) {
+                host.completeImageModelSelection(callbackId, org.json.JSONObject().put("custom", false).put("backend", config.activeBackend))
+                return
+            }
+            val file = currentAvatarUrl.takeIf { it.isNotBlank() }
+            val prefs = file?.let { withContext(Dispatchers.IO) { characterImageWorkflowStorage.get(it) } }
+            val effective = CharacterImageWorkflowResolver.resolve(config, ForgeGenerationParams(prompt = ""), prefs)
+            val effectiveMode = effective.workflowModeOverride ?: config.activeWorkflowMode
+            require(revision == comfyModelDialogRevision && currentAvatarUrl == file.orEmpty()) { "Image settings changed. Reopen Art Style." }
+            if (effectiveMode != "CUSTOM") {
+                host.completeImageModelSelection(callbackId, org.json.JSONObject().put("custom", false).put("backend", config.activeBackend))
+                return
+            }
+            require(file != null) { "No active character for ComfyUI model settings." }
+            // Missing or invalid templates are still rejected by generation, not by opening Art Style.
+            val workflow = CustomImageTemplate.selected(config, effective, ImageGenBackendType.COMFYUI)
+            val selection = effective.comfyUiModelSelectionOverride ?: ComfyUiModelSelection()
+            val modelsResult = imageGenRepository.getComfyUiModels(config.comfyuiUrl)
+            val models = modelsResult.getOrNull().orEmpty()
+            val refreshed = settingsDataStore.getImageGenConfig()
+            val refreshedPrefs = withContext(Dispatchers.IO) { characterImageWorkflowStorage.get(file) }
+            val refreshedParams = CharacterImageWorkflowResolver.resolve(refreshed, ForgeGenerationParams(prompt = ""), refreshedPrefs)
+            require(revision == comfyModelDialogRevision && currentAvatarUrl == file && refreshed.activeBackendType == ImageGenBackendType.COMFYUI &&
+                refreshed.comfyuiUrl == config.comfyuiUrl &&
+                (refreshedParams.workflowModeOverride ?: refreshed.activeWorkflowMode) == "CUSTOM" &&
+                CustomImageTemplate.selected(refreshed, refreshedParams, ImageGenBackendType.COMFYUI) == workflow &&
+                refreshedParams.comfyUiModelSelectionOverride == selection) { "Image settings changed. Reopen Art Style." }
+            val token = java.util.UUID.randomUUID().toString()
+            pendingComfyModelDialog = ComfyModelDialogContext(token, file, config.comfyuiUrl, workflow, models, selection)
+            val response = org.json.JSONObject().put("custom", true).put("backend", "COMFYUI")
+                .put("token", token).put("policy", selection.policy.name).put("model", selection.selectedModel)
+                .put("models", org.json.JSONArray(models))
+            if (modelsResult is Result.Error) response.put("modelError", modelsResult.exception.message ?: "Could not load ComfyUI models")
+            else if (models.isEmpty()) response.put("modelError", "No ComfyUI checkpoints found")
+            host.completeImageModelSelection(callbackId, response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            host.completeImageModelSelection(callbackId, org.json.JSONObject().put("error", e.message ?: "Could not open image model settings"))
+        }
+    }
+
+    private suspend fun doSaveImageModelSelection(token: String, policy: String, model: String, callbackId: String) {
+        val host = extensionManager.jsHost
+        try {
+            val dialog = requireNotNull(pendingComfyModelDialog) { "Model selection expired. Reopen Art Style." }
+            require(dialog.token == token) { "Model selection expired. Reopen Art Style." }
+            pendingComfyModelDialog = null
+            val revision = comfyModelDialogRevision
+            val config = settingsDataStore.getImageGenConfig()
+            val prefs = withContext(Dispatchers.IO) { characterImageWorkflowStorage.get(dialog.characterFile) }
+            val effective = CharacterImageWorkflowResolver.resolve(config, ForgeGenerationParams(prompt = ""), prefs)
+            require(revision == comfyModelDialogRevision && currentAvatarUrl == dialog.characterFile && config.activeBackendType == ImageGenBackendType.COMFYUI &&
+                config.comfyuiUrl == dialog.serverUrl &&
+                (effective.workflowModeOverride ?: config.activeWorkflowMode) == "CUSTOM" &&
+                CustomImageTemplate.selected(config, effective, ImageGenBackendType.COMFYUI) == dialog.workflow &&
+                effective.comfyUiModelSelectionOverride == dialog.selection) { "Image settings changed. Reopen Art Style." }
+            val requestedPolicy = ComfyUiModelPolicy.valueOf(policy)
+            if (requestedPolicy == ComfyUiModelPolicy.SELECTED) {
+                require(model.isNotBlank() && model in dialog.availableModels) { "Choose an available ComfyUI model or use the workflow model." }
+            }
+            val remembered = if (model in dialog.availableModels) model else dialog.selection.selectedModel
+            val selection = ComfyUiModelSelection(requestedPolicy, remembered)
+            // Do not turn a no-op style save into a new character override.
+            if (selection != dialog.selection) withContext(Dispatchers.IO) {
+                characterImageWorkflowStorage.setComfyUiModelSelection(dialog.characterFile, selection)
+            }
+            host.completeImageModelSelection(callbackId, org.json.JSONObject().put("ok", true))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            host.completeImageModelSelection(callbackId, org.json.JSONObject().put("error", e.message ?: "Could not save image model selection"))
+        }
+    }
+
     private suspend fun doExtensionGetModels(callbackId: String) {
         try {
-            // Try active ImageGen backend first; fall back to ForgeRepository if empty/failed
+            val config = settingsDataStore.getImageGenConfig()
             val models: List<String> = run {
-                val r = imageGenRepository.getModels()
-                if (r is com.pockettavern.app.domain.model.Result.Success && r.data.isNotEmpty()) return@run r.data
+                val r = imageGenRepository.getBackend(config.activeBackendType)?.getModels()
+                if (r is Result.Success && r.data.isNotEmpty()) return@run r.data
+                // A ComfyUI request may never fall back to Forge's model list.
+                if (config.activeBackendType == ImageGenBackendType.COMFYUI) return@run emptyList()
                 val fr = forgeRepository.getModels()
-                if (fr is com.pockettavern.app.domain.model.Result.Success) fr.data else emptyList()
+                if (fr is Result.Success) fr.data else emptyList()
             }
-            val json = "[" + models.joinToString(",") { "\"${it.replace("\"", "\\\"")}\"" } + "]"
+            val currentBackend = settingsDataStore.getImageGenConfig().activeBackendType
+            val json = org.json.JSONArray(if (currentBackend == config.activeBackendType) models else emptyList<String>()).toString()
             extensionManager.jsHost.completeGetModels(callbackId, json)
         } catch (e: Exception) {
             extensionManager.jsHost.completeGetModels(callbackId, "[]")
@@ -2102,7 +2216,12 @@ No preamble, no explanation. Just the numbered list."""
 
     private suspend fun doExtensionSetModel(modelName: String, callbackId: String) {
         try {
-            // Try active ImageGen backend first; fall back to ForgeRepository
+            // ComfyUI has no mutable server-wide model; use the explicit scoped selection API.
+            if (settingsDataStore.getImageGenConfig().activeBackendType == ImageGenBackendType.COMFYUI) {
+                extensionManager.jsHost.completeSetModel(callbackId, false)
+                return
+            }
+            // Preserve the existing behavior for other backends.
             val r = imageGenRepository.setModel(modelName)
             val success = if (r is com.pockettavern.app.domain.model.Result.Success) {
                 true

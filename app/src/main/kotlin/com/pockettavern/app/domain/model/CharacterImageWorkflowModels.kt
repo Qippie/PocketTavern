@@ -11,7 +11,9 @@ data class CharacterImageWorkflowSettings(
     val workflowModes: Map<String, String> = emptyMap(),
     val customWorkflows: Map<String, CustomImageWorkflowDefinition> = emptyMap(),
     /** Prevent old Scene Painter keys from overriding an explicit "Use Global" choice. */
-    val legacyMigrationChecked: Set<String> = emptySet()
+    val legacyMigrationChecked: Set<String> = emptySet(),
+    /** ComfyUI-only character setting, independent of the workflow source; null preserves the workflow checkpoint. */
+    val comfyUiModelSelection: ComfyUiModelSelection? = null
 ) {
     fun modeFor(backend: ImageGenBackendType): String = workflowModes[backend.name] ?: "GLOBAL"
 
@@ -37,7 +39,7 @@ object CharacterImageWorkflowResolver {
         character: CharacterImageWorkflowSettings?
     ): ForgeGenerationParams {
         val mode = character?.modeFor(config.activeBackendType) ?: "GLOBAL"
-        return when (mode) {
+        val workflowRequest = when (mode) {
             "GLOBAL" -> request
             "STANDARD" -> request.copy(
                 workflowModeOverride = "STANDARD", customWorkflowOverride = null
@@ -52,6 +54,11 @@ object CharacterImageWorkflowResolver {
             }
             else -> throw IllegalArgumentException("Unknown character image workflow mode: $mode")
         }
+        if (config.activeBackendType != ImageGenBackendType.COMFYUI) return workflowRequest.copy(comfyUiModelSelectionOverride = null)
+        val effectiveMode = workflowRequest.workflowModeOverride ?: config.activeWorkflowMode
+        if (effectiveMode != "CUSTOM") return workflowRequest.copy(comfyUiModelSelectionOverride = null)
+        return workflowRequest.copy(comfyUiModelSelectionOverride =
+            character?.comfyUiModelSelection ?: ComfyUiModelSelection())
     }
 }
 

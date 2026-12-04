@@ -18,7 +18,9 @@ data class ForgeGenerationParams(
     val workflowModeOverride: String? = null,
     val customWorkflowOverride: String? = null,
     /** Stable character PNG filename; null for image requests outside a character chat. */
-    val characterFileName: String? = null
+    val characterFileName: String? = null,
+    /** Resolved character-specific ComfyUI policy; null preserves the workflow checkpoint. */
+    val comfyUiModelSelectionOverride: ComfyUiModelSelection? = null
 )
 
 data class ForgeProgress(

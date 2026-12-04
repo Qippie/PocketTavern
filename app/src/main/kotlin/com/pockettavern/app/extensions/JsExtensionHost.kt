@@ -119,8 +119,10 @@ class JsExtensionHost @Inject constructor(
         val key: String,
         val label: String,
         val value: String,
-        val type: String = "text", // "text", "select", "file"
-        val options: List<String> = emptyList()
+        val type: String = "text", // "text", "select", "file", "choiceButtons", "notice"
+        val options: List<String> = emptyList(),
+        val enabledWhenKey: String? = null,
+        val enabledWhenValue: String? = null
     )
     private val _editDialogRequest = MutableStateFlow<EditDialogRequest?>(null)
     val editDialogRequest: StateFlow<EditDialogRequest?> = _editDialogRequest.asStateFlow()
@@ -130,6 +132,10 @@ class JsExtensionHost @Inject constructor(
 
     // Set model request: JS calls PT.setCurrentModel(name) → Kotlin posts to Forge
     var setCurrentModelCallback: ((String, String) -> Unit)? = null  // (modelName, callbackId) -> Unit
+
+    // Explicit, scoped model selection for extensions; does not change setCurrentModel's contract.
+    var getImageModelSelectionCallback: ((String) -> Unit)? = null
+    var saveImageModelSelectionCallback: ((String, String, String, String) -> Unit)? = null
 
     // Hidden generate request: JS calls PT.generateHidden() → Kotlin sends to LLM without adding to chat
     var hiddenGenerateCallback: ((String, String) -> Unit)? = null  // (prompt, callbackId) -> Unit
@@ -923,7 +929,9 @@ class JsExtensionHost @Inject constructor(
                         label   = obj.optString("label", "Field ${i + 1}"),
                         value   = obj.optString("value", ""),
                         type    = obj.optString("type", "text"),
-                        options = opts
+                        options = opts,
+                        enabledWhenKey = obj.optString("enabledWhenKey").takeIf { it.isNotBlank() },
+                        enabledWhenValue = obj.optString("enabledWhenValue").takeIf { it.isNotBlank() }
                     )
                 }
                 _editDialogRequest.value = EditDialogRequest(title, fields, callbackId)
@@ -1105,6 +1113,24 @@ class JsExtensionHost @Inject constructor(
             scope.launch(Dispatchers.Main) { setCurrentModelCallback?.invoke(modelName, callbackId) }
         }
 
+        @JavascriptInterface
+        fun getImageModelSelection(callbackId: String) {
+            scope.launch(Dispatchers.Main) {
+                val callback = getImageModelSelectionCallback
+                if (callback == null) completeImageModelSelection(callbackId, JSONObject().put("error", "Image model settings unavailable"))
+                else callback(callbackId)
+            }
+        }
+
+        @JavascriptInterface
+        fun saveImageModelSelection(token: String, policy: String, model: String, callbackId: String) {
+            scope.launch(Dispatchers.Main) {
+                val callback = saveImageModelSelectionCallback
+                if (callback == null) completeImageModelSelection(callbackId, JSONObject().put("error", "Image model settings unavailable"))
+                else callback(token, policy, model, callbackId)
+            }
+        }
+
         // ── Character import ──────────────────────────────────────────────────
 
         /** Called by PT.importCharacter(url, filename). */
@@ -1184,10 +1210,9 @@ class JsExtensionHost @Inject constructor(
     fun completeEditDialog(callbackId: String, results: Map<String, String>) {
         _editDialogRequest.value = null
         val json = JSONObject(results).toString()
-            .replace("\\", "\\\\").replace("'", "\\'")
         scope.launch {
             webView?.evaluateJavascript(
-                "if(window.__ptEditDialogResult)__ptEditDialogResult('$callbackId',$json);", null
+                "if(window.__ptEditDialogResult)__ptEditDialogResult(${JSONObject.quote(callbackId)},$json);", null
             )
         }
     }
@@ -1230,6 +1255,14 @@ class JsExtensionHost @Inject constructor(
         scope.launch {
             webView?.evaluateJavascript(
                 "if(window.__ptGetModelsResult)__ptGetModelsResult('$callbackId',$modelsJson);", null
+            )
+        }
+    }
+
+    fun completeImageModelSelection(callbackId: String, payload: JSONObject) {
+        scope.launch {
+            webView?.evaluateJavascript(
+                "if(window.__ptImageModelSelectionResult)__ptImageModelSelectionResult(${JSONObject.quote(callbackId)},$payload);", null
             )
         }
     }

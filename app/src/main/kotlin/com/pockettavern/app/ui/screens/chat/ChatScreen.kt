@@ -1933,9 +1933,37 @@ private fun ExtensionEditDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = if (fields.any { it.type == "choiceButtons" }) Modifier.fillMaxWidth().verticalScroll(rememberScrollState()) else Modifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 fields.forEach { field ->
-                    if (field.type == "file") {
+                    val enabled = field.enabledWhenKey == null || fieldValues[field.enabledWhenKey] == field.enabledWhenValue
+                    if (field.type == "notice") {
+                        Text(field.label, color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (field.type == "choiceButtons") {
+                        if (field.label.isNotBlank()) Text(field.label, style = MaterialTheme.typography.labelMedium)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            field.options.forEach { option ->
+                                val selected = fieldValues[field.key] == option
+                                OutlinedButton(
+                                    onClick = { fieldValues[field.key] = option },
+                                    enabled = enabled,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Text(option, style = MaterialTheme.typography.labelMedium,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                }
+                            }
+                        }
+                    } else if (field.type == "file") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1945,6 +1973,7 @@ private fun ExtensionEditDialog(
                                 style = MaterialTheme.typography.labelMedium
                             )
                             OutlinedButton(
+                                enabled = enabled,
                                 onClick = {
                                     pendingFileFieldKey = field.key
                                     filePicker.launch(
@@ -1975,26 +2004,29 @@ private fun ExtensionEditDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    TextButton(onClick = { fieldValues[field.key] = "" }) {
+                                    TextButton(enabled = enabled, onClick = { fieldValues[field.key] = "" }) {
                                         Text("Clear")
                                     }
                                 }
                             }
                         }
-                    } else if (field.type == "select" && field.options.isNotEmpty()) {
-                        val isExpanded = expandedDropdown[field.key] ?: false
+                    } else if (field.type == "select" && (field.options.isNotEmpty() || field.enabledWhenKey != null)) {
+                        val selectEnabled = enabled && field.options.isNotEmpty()
+                        val isExpanded = selectEnabled && (expandedDropdown[field.key] ?: false)
+                        LaunchedEffect(selectEnabled) { if (!selectEnabled) expandedDropdown[field.key] = false }
                         ExposedDropdownMenuBox(
                             expanded = isExpanded,
-                            onExpandedChange = { expandedDropdown[field.key] = it },
+                            onExpandedChange = { if (selectEnabled) expandedDropdown[field.key] = it },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedTextField(
                                 value = fieldValues[field.key] ?: field.options.firstOrNull() ?: "",
                                 onValueChange = {},
+                                enabled = selectEnabled,
                                 readOnly = true,
                                 label = { Text(field.label) },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = isExpanded) },
-                                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = selectEnabled).fillMaxWidth()
                             )
                             ExposedDropdownMenu(
                                 expanded = isExpanded,
@@ -2014,6 +2046,7 @@ private fun ExtensionEditDialog(
                     } else {
                         OutlinedTextField(
                             value = fieldValues[field.key] ?: "",
+                            enabled = enabled,
                             onValueChange = { fieldValues[field.key] = it },
                             label = { Text(field.label) },
                             singleLine = true,

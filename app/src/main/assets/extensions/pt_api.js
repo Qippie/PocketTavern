@@ -622,6 +622,30 @@
             });
         },
 
+        /** Read the effective custom-workflow model selection, with a scoped save token. */
+        getImageModelSelection: function () {
+            return new Promise(function (resolve) {
+                if (!window.PtBridge || !PtBridge.getImageModelSelection) {
+                    resolve({error: 'Image model selection bridge unavailable'}); return;
+                }
+                var id = 'cb_' + (++_callbackCounter);
+                _pendingCallbacks[id] = resolve;
+                PtBridge.getImageModelSelection(id);
+            });
+        },
+
+        /** Save an explicit model policy for the context returned above. */
+        saveImageModelSelection: function (token, policy, model) {
+            return new Promise(function (resolve) {
+                if (!window.PtBridge || !PtBridge.saveImageModelSelection) {
+                    resolve({error: 'Image model selection bridge unavailable'}); return;
+                }
+                var id = 'cb_' + (++_callbackCounter);
+                _pendingCallbacks[id] = resolve;
+                PtBridge.saveImageModelSelection(token, policy, model || '', id);
+            });
+        },
+
         // ── Per-chat variable store (pt-variables) ───────────────────────────
 
         /**
@@ -839,6 +863,14 @@
         if (cb) {
             delete _pendingCallbacks[callbackId];
             cb(models || []);
+        }
+    };
+
+    window.__ptImageModelSelectionResult = function (callbackId, result) {
+        var cb = _pendingCallbacks[callbackId];
+        if (cb) {
+            delete _pendingCallbacks[callbackId];
+            cb(result || {error: 'Empty model selection result'});
         }
     };
 

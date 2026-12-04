@@ -327,18 +327,48 @@
         var charName = getCurrentCharName();
         var currentStyle = s.artStyleByChar[charName] || s.defaultArtStyle;
 
-        PT.getAvailableModels().then(function (models) {
-            var modelOptions = ['-- keep current --'].concat(models || []);
+        var modelContext = null;
+        var workflowLabel = 'Use workflow model';
+        var selectedLabel = 'Use selected model';
+        // An empty string represents no selection. Never reserve a real model filename as a sentinel.
+        PT.getImageModelSelection().then(function (context) {
+            if (!context || context.error) throw new Error(context && context.error || 'Model settings unavailable');
+            modelContext = context;
+            if (context.custom) {
+                return context.models || [];
+            }
+            return PT.getAvailableModels();
+        }).then(function (models) {
             var presetOptions = [PRESET_NONE].concat(Object.keys(PRESETS));
-
-            return PT.showEditDialog('Art Style — ' + charName, [
-                { key: 'preset',    label: 'Preset (overrides Style / Prefix / Negative)', type: 'select', options: presetOptions,  value: PRESET_NONE },
-                { key: 'model',     label: 'Model',                                        type: 'select', options: modelOptions,   value: modelOptions[0] },
+            var fields = [
+                { key: 'preset', label: 'Preset (overrides Style / Prefix / Negative)', type: 'select', options: presetOptions, value: PRESET_NONE }
+            ];
+            if (modelContext.custom) {
+                fields.push({key: 'model', label: 'Model', type: 'select', options: models || [],
+                    value: modelContext.model || '', enabledWhenKey: 'modelPolicy', enabledWhenValue: selectedLabel});
+                fields.push({key: 'modelPolicy', label: '', type: 'choiceButtons', options: [workflowLabel, selectedLabel],
+                    value: modelContext.policy === 'SELECTED' ? selectedLabel : workflowLabel});
+                if (modelContext.modelError) fields.push({key: 'modelNotice', label: modelContext.modelError, type: 'notice'});
+            } else {
+                var modelOptions = ['-- keep current --'].concat(models || []);
+                fields.push({key: 'model', label: 'Model', type: 'select', options: modelOptions, value: modelOptions[0]});
+            }
+            fields.push(
                 { key: 'prefix',    label: 'Prompt Prefix (model tags)',                   value: s.promptPrefix || '' },
                 { key: 'style',     label: 'Art Style',                                    value: currentStyle },
                 { key: 'negative',  label: 'Negative Prompt',                              value: s.negativePrompt || '' },
                 { key: 'denoising', label: 'Portrait Denoising (0.0–1.0)',            value: String(s.denoisingStrength) }
-            ]);
+            );
+            return PT.showEditDialog('Art Style — ' + charName, fields);
+        }).then(function (result) {
+            if (!result || !modelContext.custom) return result;
+            if (result.modelPolicy !== workflowLabel && result.modelPolicy !== selectedLabel) throw new Error('Invalid model policy');
+            var policy = result.modelPolicy === selectedLabel ? 'SELECTED' : 'WORKFLOW';
+            var model = result.model || '';
+            return PT.saveImageModelSelection(modelContext.token, policy, model).then(function (saved) {
+                if (!saved || !saved.ok) throw new Error(saved && saved.error || 'Could not save image model selection');
+                return result;
+            });
         }).then(function (result) {
             if (!result) return;
 
@@ -364,7 +394,7 @@
                 (preset && preset !== PRESET_NONE ? ' (preset: ' + preset + ')' : ''));
 
             var selectedModel = result.model;
-            if (selectedModel && selectedModel !== '-- keep current --') {
+            if (!modelContext.custom && selectedModel && selectedModel !== '-- keep current --') {
                 PT.setCurrentModel(selectedModel).then(function (ok) {
                     PT.log('[ScenePainter] Model ' + (ok ? 'changed to: ' : 'change FAILED: ') + selectedModel);
                 }).catch(function (e) {
@@ -373,6 +403,7 @@
             }
         }).catch(function (e) {
             PT.log('[ScenePainter] handleSetStyle error: ' + e);
+            PT.showError(String(e.message || e));
         });
     }
 
