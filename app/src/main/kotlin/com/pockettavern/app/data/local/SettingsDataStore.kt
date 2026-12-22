@@ -17,6 +17,8 @@ import com.pockettavern.app.domain.model.ImageGenConfig
 import com.pockettavern.app.domain.model.TtsConfig
 import kotlinx.serialization.json.Json
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -251,7 +253,13 @@ class SettingsDataStore @Inject constructor(
     suspend fun getForgeUrl(): String = forgeUrlFlow.first()
 
     suspend fun saveForgeUrl(url: String) {
-        context.dataStore.edit { prefs -> prefs[Keys.FORGE_URL] = url.trimEnd('/') }
+        imageSettingsLock.withLock {
+            context.dataStore.edit { prefs ->
+                val normalized = url.trimEnd('/')
+                if (prefs[Keys.FORGE_URL] != normalized) imageSettingsRevision++
+                prefs[Keys.FORGE_URL] = normalized
+            }
+        }
     }
 
     // ── CharaVault / CharaVault.net ───────────────────────────────────────────
@@ -480,17 +488,34 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun getImageGenConfig(): ImageGenConfig = imageGenConfigFlow.first()
 
+    // Serialize local dialog validation and persistence with changes of server or workflow.
+    // The revision also detects switching away and back while a model list is in flight.
+    private val imageSettingsLock = Mutex()
+    private var imageSettingsRevision = 0L
+
+    internal suspend fun <T> withImageSettings(block: (ImageGenConfig, Long) -> T): T =
+        imageSettingsLock.withLock { block(getImageGenConfig(), imageSettingsRevision) }
+
     suspend fun saveImageGenConfig(config: ImageGenConfig) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.IMAGE_GEN_CONFIG] = imageGenJson.encodeToString(ImageGenConfig.serializer(), config)
-            // Keep forgeUrl in sync for backward compat
-            prefs[Keys.FORGE_URL] = config.sdWebuiUrl.trimEnd('/')
+        imageSettingsLock.withLock {
+            val encoded = imageGenJson.encodeToString(ImageGenConfig.serializer(), config)
+            val url = config.sdWebuiUrl.trimEnd('/')
+            context.dataStore.edit { prefs ->
+                if (prefs[Keys.IMAGE_GEN_CONFIG] != encoded || prefs[Keys.FORGE_URL] != url) {
+                    imageSettingsRevision++
+                }
+                prefs[Keys.IMAGE_GEN_CONFIG] = encoded
+                prefs[Keys.FORGE_URL] = url
+            }
         }
     }
 
     suspend fun clearAll() {
         encryptedPrefs.edit().clear().apply()
-        context.dataStore.edit { prefs -> prefs.clear() }
+        imageSettingsLock.withLock {
+            imageSettingsRevision++
+            context.dataStore.edit { prefs -> prefs.clear() }
+        }
     }
 
     // ── Long-Term Memory ─────────────────────────────────────────────────────

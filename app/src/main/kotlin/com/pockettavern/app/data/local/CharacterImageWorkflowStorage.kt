@@ -23,6 +23,13 @@ class CharacterImageWorkflowStorage @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    private val revisions = mutableMapOf<String, Long>()
+
+    // Keep comparison and any subsequent edit inside the same monitor.
+    @Synchronized
+    internal fun <T> withCharacterRevision(characterFile: String, block: (Long) -> T): T =
+        block(revisions[characterFile] ?: 0L)
+
     private val settingsFile: File
         get() = File(context.filesDir, "extensions/imagegen_character_workflows.json")
 
@@ -31,10 +38,14 @@ class CharacterImageWorkflowStorage @Inject constructor(
         readAll().characters[characterFile] ?: CharacterImageWorkflowSettings()
 
     @Synchronized
-    fun setComfyUiModelSelection(characterFile: String, selection: ComfyUiModelSelection?) {
+    fun setComfyUiModelSelection(
+        characterFile: String,
+        selection: ComfyUiModelSelection?,
+        commit: (() -> Unit) -> Unit = { it() }
+    ) {
         require(characterFile.isNotBlank()) { "Character identity is required" }
         selection?.explicitCheckpoint()
-        edit(characterFile) { it.copy(comfyUiModelSelection = selection) }
+        edit(characterFile, commit) { it.copy(comfyUiModelSelection = selection) }
     }
 
     @Synchronized
@@ -130,6 +141,7 @@ class CharacterImageWorkflowStorage @Inject constructor(
 
     private fun edit(
         characterFile: String,
+        commit: (() -> Unit) -> Unit = { it() },
         transform: (CharacterImageWorkflowSettings) -> CharacterImageWorkflowSettings
     ) {
         val previous = readAll().characters
@@ -142,6 +154,7 @@ class CharacterImageWorkflowStorage @Inject constructor(
         } else {
             characters[characterFile] = updated
         }
+        if (characters == previous) return
         val target = settingsFile
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile, target.name + ".tmp")
@@ -150,7 +163,10 @@ class CharacterImageWorkflowStorage @Inject constructor(
                 CharacterImageWorkflowFile.serializer(),
                 CharacterImageWorkflowFile(characters)
             ))
-            if (!temp.renameTo(target)) throw IllegalStateException("Could not save character workflows")
+            commit {
+                if (!temp.renameTo(target)) throw IllegalStateException("Could not save character workflows")
+                revisions[characterFile] = (revisions[characterFile] ?: 0L) + 1
+            }
         } finally {
             if (temp.exists()) temp.delete()
         }

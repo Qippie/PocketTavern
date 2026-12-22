@@ -47,9 +47,16 @@ class ForgeRepository @Inject constructor(
         }
     }
 
+    // Resolve the target while settings are locked, but do not hold a lock across HTTP.
+    internal fun prepareModelChange(modelName: String): suspend () -> Unit {
+        val target = api
+        val request = com.pockettavern.app.data.remote.dto.forge.SetOptionsRequest(sdModelCheckpoint = modelName)
+        return { target.setOptions(request) }
+    }
+
     suspend fun setCurrentModel(modelName: String): Result<Unit> {
         return try {
-            api.setOptions(com.pockettavern.app.data.remote.dto.forge.SetOptionsRequest(sdModelCheckpoint = modelName))
+            prepareModelChange(modelName).invoke()
             Result.Success(Unit)
         } catch (e: Exception) {
             Result.Error(Exception("Failed to set model: ${e.message}", e))

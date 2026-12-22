@@ -322,7 +322,10 @@
 
     // ── Settings dialog ──────────────────────────────────────────────────────
 
+    var styleDialogRevision = 0;
+
     function handleSetStyle() {
+        var revision = ++styleDialogRevision;
         var s = getSettings();
         var charName = getCurrentCharName();
         var currentStyle = s.artStyleByChar[charName] || s.defaultArtStyle;
@@ -332,13 +335,13 @@
         var selectedLabel = 'Use selected model';
         // An empty string represents no selection. Never reserve a real model filename as a sentinel.
         PT.getImageModelSelection().then(function (context) {
+            if (revision !== styleDialogRevision) return null;
             if (!context || context.error) throw new Error(context && context.error || 'Model settings unavailable');
             modelContext = context;
-            if (context.custom) {
-                return context.models || [];
-            }
-            return PT.getAvailableModels();
+            if (!context.token) throw new Error('Model selection expired. Reopen Art Style.');
+            return context.models || [];
         }).then(function (models) {
+            if (revision !== styleDialogRevision) return null;
             var presetOptions = [PRESET_NONE].concat(Object.keys(PRESETS));
             var fields = [
                 { key: 'preset', label: 'Preset (overrides Style / Prefix / Negative)', type: 'select', options: presetOptions, value: PRESET_NONE }
@@ -361,16 +364,21 @@
             );
             return PT.showEditDialog('Art Style — ' + charName, fields);
         }).then(function (result) {
-            if (!result || !modelContext.custom) return result;
-            if (result.modelPolicy !== workflowLabel && result.modelPolicy !== selectedLabel) throw new Error('Invalid model policy');
-            var policy = result.modelPolicy === selectedLabel ? 'SELECTED' : 'WORKFLOW';
+            if (!result || revision !== styleDialogRevision) return null;
             var model = result.model || '';
+            var policy = 'CURRENT';
+            if (modelContext.custom) {
+                if (result.modelPolicy !== workflowLabel && result.modelPolicy !== selectedLabel) throw new Error('Invalid model policy');
+                policy = result.modelPolicy === selectedLabel ? 'SELECTED' : 'WORKFLOW';
+            } else if (model === '-- keep current --') {
+                model = '';
+            }
             return PT.saveImageModelSelection(modelContext.token, policy, model).then(function (saved) {
                 if (!saved || !saved.ok) throw new Error(saved && saved.error || 'Could not save image model selection');
                 return result;
             });
         }).then(function (result) {
-            if (!result) return;
+            if (!result || revision !== styleDialogRevision) return;
 
             var preset = result.preset;
             if (preset && preset !== PRESET_NONE && PRESETS[preset]) {
@@ -392,16 +400,8 @@
             PT.saveSettings();
             PT.log('[ScenePainter] Style updated for ' + charName +
                 (preset && preset !== PRESET_NONE ? ' (preset: ' + preset + ')' : ''));
-
-            var selectedModel = result.model;
-            if (!modelContext.custom && selectedModel && selectedModel !== '-- keep current --') {
-                PT.setCurrentModel(selectedModel).then(function (ok) {
-                    PT.log('[ScenePainter] Model ' + (ok ? 'changed to: ' : 'change FAILED: ') + selectedModel);
-                }).catch(function (e) {
-                    PT.log('[ScenePainter] setCurrentModel error: ' + e);
-                });
-            }
         }).catch(function (e) {
+            if (revision !== styleDialogRevision) return;
             PT.log('[ScenePainter] handleSetStyle error: ' + e);
             PT.showError(String(e.message || e));
         });
@@ -410,10 +410,12 @@
     // ── Event handlers ────────────────────────────────────────────────────────
 
     function onChatChanged() {
+        styleDialogRevision++;
         _isGenerating = false;
     }
 
     function onCharacterChanged() {
+        styleDialogRevision++;
         _isGenerating = false;
     }
 
