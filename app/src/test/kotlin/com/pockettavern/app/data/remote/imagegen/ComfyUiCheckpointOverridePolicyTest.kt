@@ -22,6 +22,46 @@ class ComfyUiCheckpointOverridePolicyTest {
             FakeImageReply.json("""{"CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["$model"]]}}}}""", code)
         } else simulatedImageSuccess(request)
     }
+    @Test fun styleOnlySaveKeepsSelectionWhenModelListIsEmptyOrOffline() {
+        assertSame(selected, selected.withDialogSelection(selected.policy, selected.selectedModel, emptyList()))
+    }
+
+    @Test fun styleOnlySaveKeepsRemovedModelWithoutSelectingAnother() {
+        assertSame(selected, selected.withDialogSelection(selected.policy, selected.selectedModel, listOf("other")))
+    }
+
+    @Test fun switchingToRememberedButUnavailableModelIsNotAStyleOnlySave() {
+        val workflow = selected.copy(policy = ComfyUiModelPolicy.WORKFLOW)
+        assertThrows(IllegalArgumentException::class.java) {
+            workflow.withDialogSelection(selected.policy, selected.selectedModel, emptyList())
+        }
+    }
+
+    @Test fun changedModelMustBeAvailableAndNonBlank() {
+        assertThrows(IllegalArgumentException::class.java) {
+            selected.copy(selectedModel = "").withDialogSelection(selected.policy, "", emptyList())
+        }
+        for (invalid in listOf("", " ", "missing", "OTHER")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                selected.withDialogSelection(selected.policy, invalid, listOf("other"))
+            }
+        }
+        assertEquals(selected.copy(selectedModel = "other"),
+            selected.withDialogSelection(selected.policy, "other", listOf("other")))
+    }
+
+    @Test fun offlineSwitchToWorkflowKeepsRememberedModelWithoutUsingIt() {
+        val workflow = selected.withDialogSelection(ComfyUiModelPolicy.WORKFLOW, selected.selectedModel, emptyList())
+        assertEquals(selected.selectedModel, workflow.selectedModel)
+        assertNull(workflow.explicitCheckpoint())
+        assertEquals(selected, workflow.withDialogSelection(selected.policy, selected.selectedModel, listOf(selected.selectedModel)))
+    }
+
+    @Test fun unchangedWorkflowDoesNotCreateAnOverrideOrPickFirstModel() {
+        val workflow = ComfyUiModelSelection()
+        assertSame(workflow, workflow.withDialogSelection(workflow.policy, "", listOf("other")))
+    }
+
     @Test fun explicitSelectionReachesPostPrompt() = runBlocking {
         val fake = server()
         val states = simulatedBackend(ImageGenBackendType.COMFYUI, fake.client, config())

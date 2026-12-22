@@ -2177,12 +2177,9 @@ No preamble, no explanation. Just the numbered list."""
                 (effective.workflowModeOverride ?: config.activeWorkflowMode) == "CUSTOM" &&
                 CustomImageTemplate.selected(config, effective, ImageGenBackendType.COMFYUI) == dialog.workflow &&
                 effective.comfyUiModelSelectionOverride == dialog.selection) { "Image settings changed. Reopen Art Style." }
-            val requestedPolicy = ComfyUiModelPolicy.valueOf(policy)
-            if (requestedPolicy == ComfyUiModelPolicy.SELECTED) {
-                require(model.isNotBlank() && model in dialog.availableModels) { "Choose an available ComfyUI model or use the workflow model." }
-            }
-            val remembered = if (model in dialog.availableModels) model else dialog.selection.selectedModel
-            val selection = ComfyUiModelSelection(requestedPolicy, remembered)
+            val selection = dialog.selection.withDialogSelection(
+                ComfyUiModelPolicy.valueOf(policy), model, dialog.availableModels
+            )
             // Do not turn a no-op style save into a new character override.
             if (selection != dialog.selection) withContext(Dispatchers.IO) {
                 characterImageWorkflowStorage.setComfyUiModelSelection(dialog.characterFile, selection)
