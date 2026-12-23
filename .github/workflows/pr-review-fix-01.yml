@@ -1,10 +1,13 @@
-name: PR Review Fix 01b - Allow Art Style Saving When the Backend Is Unavailable
-run-name: PR Review Fix 01b - Allow Art Style Saving When the Backend Is Unavailable
+name: PR Review Fix 01c - Prevent Stale Model Selections
+run-name: PR Review Fix 01c - Prevent Stale Model Selections
 
 # Build trigger: only publish with explicit user approval.
 # After the build, restore workflow_dispatch only, using [skip ci].
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/custom-workflow-review
 
 permissions:
   contents: read
@@ -107,8 +110,10 @@ jobs:
               for key in totals:
                   totals[key] += int(root.attrib.get(key, 0))
           passed = totals['tests'] - totals['failures'] - totals['errors'] - totals['skipped']
+          print(f"JUnit: {passed} passed, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped")
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
-              out.write(f"## PR Review Fix 01b – Unit Tests\n\n**{totals['tests']} tests:** {passed} passed, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped.\n\nOffline tests; no live ComfyUI server was tested.\n")
+              out.write("Prevent outdated model selections from being applied after changing the active backend, server URL, character, or workflow.\n\nRevalidate the selection before saving and ensure delayed responses cannot overwrite newer settings or trigger unintended model changes in another backend.\n\n")
+              out.write(f"## PR Review Fix 01c – Unit Tests\n\n**{totals['tests']} tests:** {passed} passed, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped.\n\nOffline tests; no live ComfyUI server was tested.\n")
           if totals['failures'] or totals['errors']:
               raise SystemExit('Test failures detected')
           PY2
@@ -119,6 +124,6 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketTavern-PR-Review-Fix-01b-debug
+          name: PocketTavern-PR-Review-Fix-01c-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
