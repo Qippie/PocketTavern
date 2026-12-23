@@ -5,9 +5,6 @@ run-name: PR Review Fix 01c - Prevent Stale Model Selections
 # After the build, restore workflow_dispatch only, using [skip ci].
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - fix/custom-workflow-review
 
 permissions:
   contents: read
